@@ -1,0 +1,38 @@
+--- a/tlatools/org.lamport.tlatools/src/util/ExecutionStatisticsCollector.java
++++ b/tlatools/org.lamport.tlatools/src/util/ExecutionStatisticsCollector.java
+@@ -121,7 +121,15 @@
+ 		}
+ 	}
+ 	
++	private static boolean isOptedIn() {
++		final String env = System.getenv("TLAPLUS_ENABLE_STATS");
++		return env != null && ("1".equals(env.trim()) || "true".equalsIgnoreCase(env.trim()));
++	}
++
+ 	protected void collect0(final Map<String, String> parameters) {
++		if (!isOptedIn()) {
++			return;
++		}
+ 		/*
+ 		 * | `esc.txt`               | DNS Query | DNS Query Succeeds (Private Reporting) | DNS Query NXDOMAIN (Public Reporting) |
+ 		 * |-------------------------|-----------|----------------------------------------|---------------------------------------|
+@@ -193,6 +201,9 @@
+ 	}
+ 
+ 	private InetAddress getOptInDNSRecord() {
++		if (!isOptedIn()) {
++			return null;
++		}
+ 		InetAddress optIn = null;
+ 		try {
+ 			optIn = InetAddress.getByName(hostname);
+@@ -243,6 +254,9 @@
+ 	}
+ 
+ 	public boolean isEnabled() {
++		if (!isOptedIn()) {
++			return false;
++		}
+ 		// The getOptINDNSRecord function may block execution because of network I/O. As
+ 		// a result, any code that calls isEnabled in the Toolbox may also be blocked.
+ 		// Two of the known callers are Jobs that are built to handle blocking
