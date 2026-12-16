@@ -35,6 +35,10 @@ in
   # Environment variable gating upstream TLA+ execution statistics when patched.
   tlaplusTelemetryOptInVar = "TLAPLUS_ENABLE_STATS";
 
+  tlaplusEnv = {
+    TLAPLUS_ENABLE_STATS = "0";
+  };
+
   # Pinned Z3 version required by Dafny's DefaultZ3Version.
   dafnyZ3Version = "4.16.0";
 
