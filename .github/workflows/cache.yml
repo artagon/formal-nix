@@ -1,0 +1,154 @@
+name: Binary Cache Publish
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  cache:
+    name: Build & Push Unrestricted Closure (${{ matrix.system }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            system: aarch64-darwin
+          - os: ubuntu-24.04-arm
+            system: aarch64-linux
+          - os: ubuntu-24.04
+            system: x86_64-linux
+    steps:
+      - name: Check Cachix auth token availability
+        id: cache_auth
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [[ -z "${CACHIX_AUTH_TOKEN}" ]]; then
+            echo "::notice::CACHIX_AUTH_TOKEN is unset; skipping Cachix binary cache publish on ${RUNNER_OS}."
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Checkout repository
+        if: steps.cache_auth.outputs.enabled == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        if: steps.cache_auth.outputs.enabled == 'true'
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          extra-conf: |
+            diagnostic-endpoint =
+
+      - name: Configure Cachix (pull and CLI only; audited push follows)
+        if: steps.cache_auth.outputs.enabled == 'true'
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: ${{ vars.CACHIX_CACHE_NAME || 'artagon-formal' }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+          useDaemon: false
+
+      - name: Build unrestricted outputs and verify zero restricted closure paths
+        if: steps.cache_auth.outputs.enabled == 'true'
+        env:
+          SYSTEM: ${{ matrix.system }}
+          CACHIX_CACHE_NAME: ${{ vars.CACHIX_CACHE_NAME || 'artagon-formal' }}
+        run: |
+          actual_system="$(nix config show system)"
+          if [[ "${actual_system}" != "${SYSTEM}" ]]; then
+            echo "Expected Nix system ${SYSTEM}, got ${actual_system}" >&2
+            exit 1
+          fi
+
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "${work_dir}"' EXIT
+
+          # Discover ONLY unrestricted packages, devShells, and checks for this system.
+          targets=()
+          for category in packages devShells checks; do
+            while IFS= read -r attr; do
+              [[ -n "${attr}" ]] || continue
+              targets+=(".#${category}.${SYSTEM}.${attr}")
+            done < <(nix eval --json ".#${category}.${SYSTEM}" --apply 'builtins.attrNames' | jq -r '.[]')
+          done
+
+          if [[ ${#targets[@]} -eq 0 ]]; then
+            echo "No unrestricted flake outputs discovered for ${SYSTEM}; refusing to push empty set." >&2
+            exit 1
+          fi
+
+          echo "Building ${#targets[@]} unrestricted outputs for ${SYSTEM}:"
+          printf '  %s\n' "${targets[@]}"
+
+          nix build --no-link --print-out-paths --print-build-logs "${targets[@]}" \
+            | sort -u > "${work_dir}/root-paths.txt"
+
+          # Collect full transitive runtime closure that would be pushed to Cachix.
+          xargs nix path-info --recursive < "${work_dir}/root-paths.txt" \
+            | sort -u > "${work_dir}/closure-paths.txt"
+
+          # Collect every restricted package name declared in lib/hardening.nix and restricted/.
+          nix eval --json ".#lib.hardening.restrictedPackageNames" | jq -r '.[]' \
+            > "${work_dir}/restricted-names.txt"
+          nix eval --json ".#legacyPackages.${SYSTEM}.restricted" --apply 'builtins.attrNames' | jq -r '.[]' \
+            >> "${work_dir}/restricted-names.txt"
+          sort -u -o "${work_dir}/restricted-names.txt" "${work_dir}/restricted-names.txt"
+
+          # Also resolve exact outPaths for every restricted entry evaluable on this system.
+          : > "${work_dir}/restricted-outpaths.txt"
+          while IFS= read -r rname; do
+            [[ -n "${rname}" ]] || continue
+            if out_path="$(nix eval --raw ".#legacyPackages.${SYSTEM}.restricted.${rname}.outPath" 2>/dev/null)"; then
+              printf '%s\n' "${out_path}" >> "${work_dir}/restricted-outpaths.txt"
+            fi
+          done < "${work_dir}/restricted-names.txt"
+
+          # Fail closed if ANY restricted store path or restricted package name appears in the closure.
+          leaked=0
+          if [[ -s "${work_dir}/restricted-outpaths.txt" ]]; then
+            if grep -Fxf "${work_dir}/restricted-outpaths.txt" "${work_dir}/closure-paths.txt" > "${work_dir}/leaked-exact.txt"; then
+              echo "ERROR: Restricted exact store paths found in unrestricted closure:" >&2
+              cat "${work_dir}/leaked-exact.txt" >&2
+              leaked=1
+            fi
+          fi
+
+          while IFS= read -r rname; do
+            [[ -n "${rname}" ]] || continue
+            if grep -E "^/nix/store/[a-z0-9]{32}-${rname}(-|$)" "${work_dir}/closure-paths.txt" > "${work_dir}/leaked-name.txt"; then
+              echo "ERROR: Store path matching restricted package '${rname}' found in unrestricted closure:" >&2
+              cat "${work_dir}/leaked-name.txt" >&2
+              leaked=1
+            fi
+          done < "${work_dir}/restricted-names.txt"
+
+          if [[ "${leaked}" -ne 0 ]]; then
+            echo "Aborting Cachix push: restricted closure contamination detected." >&2
+            exit 1
+          fi
+
+          closure_count="$(wc -l < "${work_dir}/closure-paths.txt" | tr -d ' ')"
+          echo "Verified ${closure_count} closure paths contain zero legacyPackages.${SYSTEM}.restricted artifacts."
+
+          cachix push "${CACHIX_CACHE_NAME}" < "${work_dir}/closure-paths.txt"
