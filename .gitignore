@@ -1,0 +1,11 @@
+# Nix build outputs
+result
+result-*
+
+# direnv local cache
+.direnv/
+
+# OS & editor artifacts
+.DS_Store
+*.swp
+*~

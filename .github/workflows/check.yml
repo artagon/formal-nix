@@ -1,0 +1,66 @@
+name: Flake Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  check:
+    name: nix flake check (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            system: aarch64-darwin
+          - os: ubuntu-24.04-arm
+            system: aarch64-linux
+          - os: ubuntu-24.04
+            system: x86_64-linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
+        with:
+          diagnostic-endpoint: ""
+
+      - name: Verify runner Nix architecture
+        env:
+          EXPECTED_SYSTEM: ${{ matrix.system }}
+        run: |
+          actual_system="$(nix config show system)"
+          echo "Nix system: ${actual_system}"
+          if [[ "${actual_system}" != "${EXPECTED_SYSTEM}" ]]; then
+            echo "Expected Nix system ${EXPECTED_SYSTEM}, got ${actual_system}" >&2
+            exit 1
+          fi
+
+      - name: Verify flake lockfile metadata
+        run: nix flake metadata --no-write-lock-file
+
+      - name: Verify cross-system flake outputs
+        run: nix flake show --all-systems
+
+      - name: Run nix flake check
+        run: nix flake check --print-build-logs --show-trace
