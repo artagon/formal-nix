@@ -1,0 +1,10 @@
+name = "formal_starter"
+version = "0.1.0"
+defaultTargets = ["Spec", "formal_starter"]
+
+[[lean_lib]]
+name = "Spec"
+
+[[lean_exe]]
+name = "formal_starter"
+root = "Main"

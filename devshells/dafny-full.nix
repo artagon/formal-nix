@@ -1,6 +1,7 @@
 {
   pkgs,
   devShells,
+  formalPackages,
   hardening,
 }:
 
@@ -15,5 +16,7 @@ pkgs.mkShell {
     pkgs.rustc
     pkgs.cargo
   ];
-  env = hardening.dotnetEnv;
+  env = hardening.dotnetEnv // {
+    FORMAL_AST_GREP_CONFIG = "${formalPackages.formal-ast-grep-config}/share/formal-ast-grep/sgconfig.yml";
+  };
 }
