@@ -403,7 +403,8 @@ pkgs.runCommand "formal-nix-templates-check"
       "${formalTemplates.formal-all.path}/flake.nix"
     do
       HOME="$home_nix" XDG_CACHE_HOME="$work/nix-cache" XDG_CONFIG_HOME="$work/nix-config" \
-        nix-instantiate --parse "$tpl_flake" >/dev/null
+        XDG_DATA_HOME="$work/nix-data" \
+        nix-instantiate --store 'dummy://' --parse "$tpl_flake" >/dev/null
     done
     test -z "$(find "$home_nix" -mindepth 1)"
 
